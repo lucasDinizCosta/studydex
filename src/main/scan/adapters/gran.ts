@@ -45,21 +45,44 @@ function coverLines(pages: string[]): string[] {
     .filter((line) => line.length > 0 && !FOOTER_NOISE.test(line));
 }
 
+/** Disciplina reconstruída e quantas linhas da capa ela consumiu. */
+interface RebuiltSubject {
+  subject: string;
+  linesUsed: number;
+}
+
 /**
- * Lê a disciplina: a primeira linha da capa, que vem em caixa alta.
+ * Reconstrói a disciplina a partir das primeiras linhas em caixa alta.
+ *
+ * Por que juntar linhas: na capa a disciplina está em fonte grande e o
+ * extrator a devolve **quebrada por linha visual** — `DIREITO` e
+ * `ADMINISTRATIVO` vêm separados. Sem juntar, a disciplina ficaria truncada
+ * em "DIREITO".
  *
  * @param lines Linhas da capa, já limpas.
- * @returns A disciplina, ou `undefined` se a capa não começa em caixa alta.
+ * @returns A disciplina e quantas linhas usou, ou `undefined` se a capa não
+ *   começa em caixa alta.
  */
-function rebuildSubject(lines: string[]): string | undefined {
-  const first = lines[0];
-  if (!first) return undefined;
-  const isUpperCase =
-    first === first.toUpperCase() &&
-    /\p{Lu}/u.test(first) &&
-    !/\d/.test(first) &&
-    first.length <= 45;
-  return isUpperCase ? first.replace(/\s+/g, ' ').trim() : undefined;
+function rebuildSubject(lines: string[]): RebuiltSubject | undefined {
+  const parts: string[] = [];
+
+  for (const line of lines) {
+    if (/livro eletr[ôo]nico/i.test(line)) break;
+    // Só letras, espaços e pontuação leve, em caixa alta, sem dígitos.
+    const isUpperCase =
+      line === line.toUpperCase() && /\p{Lu}/u.test(line) && !/\d/.test(line) && line.length <= 45;
+    if (!isUpperCase) break;
+    parts.push(line);
+    // Até 3 linhas: nomes longos como "ADMINISTRAÇÃO FINANCEIRA E
+    // ORÇAMENTÁRIA" são quebrados em três pelo extrator.
+    if (parts.length === 3) break;
+  }
+
+  if (!parts.length) return undefined;
+  return {
+    subject: parts.join(' ').replace(/\s+/g, ' ').trim(),
+    linesUsed: parts.length,
+  };
 }
 
 /**
@@ -152,14 +175,14 @@ export const granAdapter: Adapter = {
   extract(context: AdapterContext): ExtractedMetadata {
     const lines = coverLines(context.pages);
     const questionCount = countQuestions(context.text);
-    const subject = rebuildSubject(lines);
+    const rebuilt = rebuildSubject(lines);
 
     // A capa de apostila é identificada pelo marcador "Livro Eletrônico".
     // Num caderno de questões ele não existe.
     const electronicBookIndex = lines.findIndex((line) => /livro eletr[ôo]nico/i.test(line));
-    const hasCoursebookCover = !!subject && electronicBookIndex > 0;
+    const hasCoursebookCover = !!rebuilt && electronicBookIndex > 0;
 
-    if (subject && hasCoursebookCover) {
+    if (rebuilt && hasCoursebookCover) {
       const title = lines[1] ?? context.fileName.replace(/\.pdf$/i, '');
       const author = findAuthor(lines);
 
@@ -167,10 +190,10 @@ export const granAdapter: Adapter = {
         kind: 'coursebook',
         publisher: 'Gran Cursos',
         title,
-        subject,
+        subject: rebuilt.subject,
         author,
         questionCount,
-        topics: extractTopics(context.text, { exclude: [subject, title, author] }),
+        topics: extractTopics(context.text, { exclude: [rebuilt.subject, title, author] }),
       };
     }
 
@@ -182,10 +205,10 @@ export const granAdapter: Adapter = {
       kind: questionCount > 20 ? 'questions' : 'coursebook',
       publisher: 'Gran Cursos',
       title,
-      subject,
+      subject: rebuilt?.subject,
       author,
       questionCount,
-      topics: extractTopics(context.text, { exclude: [subject, title, author] }),
+      topics: extractTopics(context.text, { exclude: [rebuilt?.subject, title, author] }),
     };
   },
 };
