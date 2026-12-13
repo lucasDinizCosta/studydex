@@ -16,6 +16,8 @@ const STRUCTURAL_SECTIONS = new Set(
   [
     'sumário',
     'sumario',
+    's umário',
+    's umario',
     'apresentação',
     'apresentacao',
     'resumo',
@@ -116,7 +118,9 @@ export function extractTopics(text: string, options: ExtractTopicsOptions = {}):
  * @returns O bloco do sumário, ou string vazia se não houver sumário.
  */
 function sliceTocBlock(text: string): string {
-  const start = text.search(/sum[áa]rio/i);
+  // `s\s*um[áa]rio` e não `sum[áa]rio`: em alguns layouts o "S" é capitular,
+  // desenhado em fonte separada, e o texto extraído sai como "S umário".
+  const start = text.search(/s\s*um[áa]rio/i);
   if (start < 0) return '';
 
   const rest = text.slice(start);
