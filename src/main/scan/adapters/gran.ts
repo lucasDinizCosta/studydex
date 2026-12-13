@@ -183,7 +183,16 @@ export const granAdapter: Adapter = {
     const hasCoursebookCover = !!rebuilt && electronicBookIndex > 0;
 
     if (rebuilt && hasCoursebookCover) {
-      const title = lines[1] ?? context.fileName.replace(/\.pdf$/i, '');
+      // O título é tudo entre o bloco da disciplina e "Livro Eletrônico",
+      // unido com espaço. Precisa ser um intervalo, não uma linha: em fonte
+      // grande o extrator quebra o título por linha visual, e pegar só uma
+      // devolvia a última palavra em vez do título inteiro.
+      const title =
+        lines
+          .slice(rebuilt.linesUsed, electronicBookIndex)
+          .join(' ')
+          .replace(/\s+/g, ' ')
+          .trim() || context.fileName.replace(/\.pdf$/i, '');
       const author = findAuthor(lines);
 
       return {
