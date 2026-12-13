@@ -10,7 +10,12 @@ import { readFileSync } from 'node:fs';
 interface TextItem {
   str?: string;
   transform?: number[];
-  hasEOL?: boolean;
+}
+
+/** Um fragmento de texto posicionado numa linha. */
+interface Fragment {
+  x: number;
+  text: string;
 }
 
 /** Resultado da extração de um PDF. */
@@ -24,31 +29,52 @@ export interface ExtractedText {
 }
 
 /**
- * Monta o texto de uma página a partir dos fragmentos do pdfjs.
+ * Monta o texto de uma página a partir dos fragmentos posicionados do pdfjs.
  *
- * Concatena os fragmentos na ordem em que vêm, inserindo quebra de linha
- * quando o fragmento sinaliza fim de linha ou quando a coordenada vertical
- * muda o bastante.
+ * O pdfjs devolve `items` como fragmentos com coordenadas, **não** em ordem de
+ * leitura. Concatenar na ordem bruta gruda linhas distintas.
+ *
+ * A correção é agrupar por coordenada Y (cada grupo é uma linha visual),
+ * ordenar os grupos de cima para baixo e, dentro de cada um, ordenar os
+ * fragmentos por X.
  *
  * @param items Fragmentos de `page.getTextContent()`.
- * @returns O texto da página.
+ * @returns O texto da página, uma linha visual por linha de texto.
  */
 export function buildLines(items: TextItem[]): string {
-  let text = '';
-  let lastY: number | null = null;
+  /** Chave = Y arredondado da linha; valor = fragmentos daquela linha. */
+  const lines = new Map<number, Fragment[]>();
 
   for (const item of items) {
-    if (!item.str) continue;
-    const y = item.transform?.[5];
-    if (lastY !== null && y !== undefined && Math.abs(y - lastY) > 2) text += '\n';
-    text += item.str;
-    if (item.hasEOL) text += '\n';
-    if (y !== undefined) lastY = y;
+    if (!item.str || !item.transform) continue;
+    const x = item.transform[4] ?? 0;
+    const y = Math.round(item.transform[5] ?? 0);
+
+    // Tolerância de 2pt: a mesma linha visual varia um pouco no Y por causa
+    // de sobrescritos, fontes diferentes e arredondamento.
+    let key = y;
+    for (const existing of lines.keys()) {
+      if (Math.abs(existing - y) <= 2) {
+        key = existing;
+        break;
+      }
+    }
+
+    const group = lines.get(key);
+    if (group) group.push({ x, text: item.str });
+    else lines.set(key, [{ x, text: item.str }]);
   }
 
-  return text
-    .split('\n')
-    .map((line) => line.trim())
+  return [...lines.entries()]
+    // No PDF o eixo Y cresce para cima, então Y maior é linha mais ao topo.
+    .sort((a, b) => b[0] - a[0])
+    .map(([, fragments]) =>
+      fragments
+        .sort((a, b) => a.x - b.x)
+        .map((fragment) => fragment.text)
+        .join('')
+        .trim(),
+    )
     .filter(Boolean)
     .join('\n');
 }
