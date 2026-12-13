@@ -29,6 +29,37 @@ export interface ExtractedText {
 }
 
 /**
+ * Junta os fragmentos de uma linha, descartando sobreposições.
+ *
+ * **Por que descartar:** muitos PDFs simulam negrito desenhando o mesmo texto
+ * duas vezes, com deslocamento mínimo. Concatenando tudo na ordem de X, o
+ * título "CICLO DE POLÍCIA" sai como `"CCiiCLCLoo DDee PPooLÍCLÍCiiAA"`, e os
+ * números de questão saem como `"001.001."`. Dois fragmentos com o mesmo
+ * conteúdo na mesma posição horizontal são a mesma tinta aplicada duas vezes.
+ *
+ * @param fragments Fragmentos da linha, com posição X e conteúdo.
+ * @returns A linha montada, sem repetições sobrepostas.
+ */
+function joinFragments(fragments: Fragment[]): string {
+  const sorted = [...fragments].sort((a, b) => a.x - b.x);
+  const out: string[] = [];
+  let lastX: number | null = null;
+  let lastText: string | null = null;
+
+  for (const fragment of sorted) {
+    // Tolerância de 1pt: a segunda passada do "negrito falso" é deslocada
+    // em uma fração de ponto.
+    const overlapping =
+      lastX !== null && Math.abs(fragment.x - lastX) <= 1 && fragment.text === lastText;
+    if (!overlapping) out.push(fragment.text);
+    lastX = fragment.x;
+    lastText = fragment.text;
+  }
+
+  return out.join('').trim();
+}
+
+/**
  * Monta o texto de uma página a partir dos fragmentos posicionados do pdfjs.
  *
  * O pdfjs devolve `items` como fragmentos com coordenadas, **não** em ordem de
@@ -68,13 +99,7 @@ export function buildLines(items: TextItem[]): string {
   return [...lines.entries()]
     // No PDF o eixo Y cresce para cima, então Y maior é linha mais ao topo.
     .sort((a, b) => b[0] - a[0])
-    .map(([, fragments]) =>
-      fragments
-        .sort((a, b) => a.x - b.x)
-        .map((fragment) => fragment.text)
-        .join('')
-        .trim(),
-    )
+    .map(([, fragments]) => joinFragments(fragments))
     .filter(Boolean)
     .join('\n');
 }
