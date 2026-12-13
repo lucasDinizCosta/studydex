@@ -144,6 +144,19 @@ body {
   margin: 0 0 4px;
 }
 
+/*
+ * Caminho do arquivo, logo abaixo do título. Monoespaçado para distinguir do
+ * texto editorial, e com quebra por palavra para caminhos longos.
+ */
+.card-path {
+  font-size: 11px;
+  color: var(--text-2);
+  font-family: Consolas, 'Courier New', monospace;
+  margin: 0 0 6px;
+  word-break: break-word;
+  opacity: 0.85;
+}
+
 .card-meta {
   font-size: 12px;
   color: var(--text-2);

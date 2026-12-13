@@ -48,10 +48,17 @@ export interface ResultCardProps {
 /**
  * Um resultado da busca.
  *
- * Mostra o **título real extraído do PDF**, não o nome do arquivo.
+ * Mostra o **título real extraído do PDF**, não o nome do arquivo, e logo
+ * abaixo o caminho relativo — porque o título sozinho é ambíguo: coleções
+ * diferentes costumam ter materiais homônimos, e a mesma disciplina aparece
+ * como apostila, resumo e caderno de questões.
  */
 export function ResultCard({ hit, onOpen, onReveal }: ResultCardProps): React.ReactElement {
   const material = hit.material;
+
+  // Caminho relativo à raiz configurada: coleção, subpastas e nome do arquivo.
+  // O caminho absoluto fica no tooltip, para quando for preciso o completo.
+  const relativePath = [material.collection, ...material.subfolders, material.fileName].join(' \\ ');
 
   return (
     <div
@@ -61,10 +68,13 @@ export function ResultCard({ hit, onOpen, onReveal }: ResultCardProps): React.Re
     >
       <p className="card-title">{material.title}</p>
 
+      <div className="card-path" title={material.path}>
+        {relativePath}
+      </div>
+
       <div className="card-meta">
         <span className="badge">{KIND_LABEL[material.kind]}</span>
-        <span>{[material.collection, ...material.subfolders].join(' › ')}</span>
-        {material.subject && <span>· {material.subject}</span>}
+        {material.subject && <span>{material.subject}</span>}
         {material.author && <span>· {material.author}</span>}
         <span>· {material.pageCount} pág.</span>
         {material.questionCount > 0 && <span>· {material.questionCount} questões</span>}
