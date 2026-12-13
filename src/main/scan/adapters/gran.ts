@@ -15,8 +15,9 @@ import type { Adapter, AdapterContext, ExtractedMetadata } from './types';
 /**
  * Textos de capa que parecem nome de professor mas não são.
  *
- * Na capa, o título é seguido de "Livro Eletrônico", e um fallback ingênuo
- * capturaria isso como se fosse o nome.
+ * Na capa, o título é seguido de "Livro Eletrônico" — e o fallback que procura
+ * "a linha após o título" capturava isso em vez do nome real, que está na
+ * repetição seguinte do cabeçalho.
  */
 const NOT_AN_AUTHOR = /^(?:livro\s+eletr[ôo]nico|livro\s+digital)$/i;
 
@@ -24,11 +25,18 @@ const NOT_AN_AUTHOR = /^(?:livro\s+eletr[ôo]nico|livro\s+digital)$/i;
  * Quantas páginas olhar procurando a capa.
  *
  * Não pode ser 1: em parte dos PDFs a página 1 é imagem e não rende texto.
+ * Oito páginas cobrem todos os casos encontrados com folga.
  */
 const COVER_PAGES = 8;
 
 /** Linhas de rodapé e paginação que não interessam ao parser de capa. */
 const FOOTER_NOISE = /^(gran\.com\.br|www\.grancursosonline\.com\.br|\d+\s+de\s+\d+)$/i;
+
+/** Disciplina reconstruída e quantas linhas da capa ela consumiu. */
+interface RebuiltSubject {
+  subject: string;
+  linesUsed: number;
+}
 
 /**
  * Devolve as linhas não vazias das primeiras páginas, já sem rodapé.
@@ -43,12 +51,6 @@ function coverLines(pages: string[]): string[] {
     .split('\n')
     .map((line) => line.trim())
     .filter((line) => line.length > 0 && !FOOTER_NOISE.test(line));
-}
-
-/** Disciplina reconstruída e quantas linhas da capa ela consumiu. */
-interface RebuiltSubject {
-  subject: string;
-  linesUsed: number;
 }
 
 /**
@@ -89,7 +91,7 @@ function rebuildSubject(lines: string[]): RebuiltSubject | undefined {
  * Converte NOME EM CAIXA ALTA para Nome em Caixa de Título.
  *
  * Mantém partículas (`de`, `da`, `dos`, `e`) minúsculas, como se escreve em
- * português: `MARIA DA SILVA` → `Maria da Silva`.
+ * português: `ADRIEL SÁ` → `Adriel Sá`, `MARIA DA SILVA` → `Maria da Silva`.
  */
 function toProperName(raw: string): string {
   return raw
@@ -104,26 +106,48 @@ function toProperName(raw: string): string {
 }
 
 /**
- * Acha o professor na capa: a primeira linha em caixa alta depois do marcador
- * `CÓDIGO:`.
+ * Acha o professor na capa.
+ *
+ * Estratégia principal: a primeira linha em caixa alta depois do marcador
+ * `CÓDIGO:`. Fallback para o layout antigo, que não tem esse marcador: o
+ * cabeçalho corrido repete `<Disciplina>/<Título>/<Professor>`, então a linha
+ * seguinte ao título é o nome.
  *
  * @param lines Linhas da capa.
+ * @param title Título já identificado, usado pelo fallback.
  * @returns Nome em Caixa de Título, ou `undefined`.
  */
-function findAuthor(lines: string[]): string | undefined {
+function findAuthor(lines: string[], title?: string): string | undefined {
   const codeIndex = lines.findIndex((line) => /^C[ÓO]DIGO/i.test(line));
-  if (codeIndex < 0) return undefined;
 
-  for (const line of lines.slice(codeIndex + 1, codeIndex + 13)) {
-    if (NOT_AN_AUTHOR.test(line)) continue;
-    const looksLikeName =
-      line === line.toUpperCase() &&
-      /\p{Lu}/u.test(line) &&
-      line.length > 3 &&
-      line.length < 46 &&
-      !/\d/.test(line);
-    if (looksLikeName) return toProperName(line);
+  if (codeIndex >= 0) {
+    for (const line of lines.slice(codeIndex + 1, codeIndex + 13)) {
+      if (NOT_AN_AUTHOR.test(line)) continue;
+      const looksLikeName =
+        line === line.toUpperCase() &&
+        /\p{Lu}/u.test(line) &&
+        line.length > 3 &&
+        line.length < 46 &&
+        !/\d/.test(line);
+      if (looksLikeName) return toProperName(line);
+    }
   }
+
+  // Fallback do layout antigo: linha imediatamente após uma repetição do título.
+  if (title) {
+    for (let index = 0; index < lines.length - 1; index++) {
+      if (lines[index] !== title) continue;
+      const candidate = lines[index + 1];
+      if (!candidate || NOT_AN_AUTHOR.test(candidate)) continue;
+      if (/\d/.test(candidate) || candidate.length < 5 || candidate.length > 45) continue;
+      const words = candidate.split(/\s+/);
+      if (words.length < 2 || words.length > 5) continue;
+      // Toda palavra começa com maiúscula (ou é partícula)
+      if (words.some((word) => !/^(?:\p{Lu}|de$|da$|do$|das$|dos$|e$)/u.test(word))) continue;
+      return candidate;
+    }
+  }
+
   return undefined;
 }
 
@@ -152,14 +176,23 @@ function countQuestions(text: string): number {
  * Identifica o título de um caderno de questões.
  *
  * Esses PDFs não têm capa estruturada; o título aparece no cabeçalho corrido,
- * normalmente a primeira linha longa que não é "SUMÁRIO" nem rodapé.
+ * normalmente a primeira linha longa que não é "SUMÁRIO" nem rodapé. É o que
+ * permite mostrar um arquivo de nome errado com o nome verdadeiro.
  */
 function questionBookTitle(lines: string[]): string | undefined {
   for (const line of lines) {
     if (/^sum[áa]rio$/i.test(line)) continue;
     if (line.length < 15 || line.length > 140) continue;
+    // Descarta linha que é só pontos-guia de sumário.
     if (/[.·]{4,}/.test(line)) continue;
-    return line.replace(/\s*\.\s*$/, '').trim();
+    return (
+      line
+        // Tira ponto final e número de página que vêm colados no cabeçalho
+        // corrido ("...Raciocínio Lógico 4").
+        .replace(/[\s.]*\d{1,3}\s*$/, '')
+        .replace(/\s*\.\s*$/, '')
+        .trim()
+    );
   }
   return undefined;
 }
@@ -197,7 +230,7 @@ export const granAdapter: Adapter = {
           .join(' ')
           .replace(/\s+/g, ' ')
           .trim() || context.fileName.replace(/\.pdf$/i, '');
-      const author = findAuthor(lines);
+      const author = findAuthor(lines, title);
 
       return {
         kind: 'coursebook',
@@ -206,13 +239,15 @@ export const granAdapter: Adapter = {
         subject: rebuilt.subject,
         author,
         questionCount,
-        topics: extractTopics(context.text, { exclude: [rebuilt.subject, title, author] }),
+        topics: extractTopics(context.text, {
+          exclude: [rebuilt.subject, title, author],
+        }),
       };
     }
 
     // Caderno de questões
     const title = questionBookTitle(lines) ?? context.fileName.replace(/\.pdf$/i, '');
-    const author = findAuthor(lines);
+    const author = findAuthor(lines, title);
 
     return {
       kind: questionCount > 20 ? 'questions' : 'coursebook',
@@ -221,7 +256,9 @@ export const granAdapter: Adapter = {
       subject: rebuilt?.subject,
       author,
       questionCount,
-      topics: extractTopics(context.text, { exclude: [rebuilt?.subject, title, author] }),
+      topics: extractTopics(context.text, {
+        exclude: [rebuilt?.subject, title, author],
+      }),
     };
   },
 };
