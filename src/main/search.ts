@@ -12,6 +12,7 @@ import MiniSearch from 'minisearch';
 import type { Filters, Material, SearchHit, Facets, Stats } from '@shared/types';
 import { highlight } from '@shared/highlightMarker';
 import { escapeRegex, normalize } from './scan/text';
+import rawSynonyms from '@shared/synonyms.json';
 
 /**
  * Até quantos caracteres a consulta é tratada como sigla.
@@ -27,6 +28,13 @@ const SNIPPET_CONTEXT = 150;
 /** Quantos resultados devolver no máximo. */
 const MAX_RESULTS = 200;
 
+/** Dicionário de sinônimos, já sem a chave de documentação. */
+const SYNONYMS: Record<string, string[]> = Object.fromEntries(
+  Object.entries(rawSynonyms as Record<string, unknown>).filter(
+    (entry): entry is [string, string[]] => entry[0] !== '_readme' && Array.isArray(entry[1]),
+  ),
+);
+
 /** Documento como vai para o índice do MiniSearch. */
 interface IndexedDoc {
   id: string;
@@ -36,8 +44,33 @@ interface IndexedDoc {
   author: string;
   collection: string;
   topics: string;
+  synonyms: string;
   fileName: string;
   fullText: string;
+}
+
+/**
+ * Expande a consulta com os sinônimos do dicionário global.
+ *
+ * É o que faz `LAI` achar a Lei de Acesso à Informação mesmo que a sigla não
+ * apareça no PDF. Como o dicionário é global (e não por arquivo), toda entrada
+ * nova vale para o acervo inteiro, inclusive para PDFs adicionados depois.
+ *
+ * @param query Texto digitado pelo usuário.
+ * @returns A consulta mais os sinônimos aplicáveis, separados por espaço.
+ */
+export function expandWithSynonyms(query: string): string {
+  const target = normalize(query.trim());
+  if (!target) return query;
+
+  const extras: string[] = [];
+  for (const [acronym, equivalents] of Object.entries(SYNONYMS)) {
+    // Casa a sigla como palavra inteira dentro da consulta.
+    const pattern = new RegExp(`\\b${escapeRegex(normalize(acronym))}\\b`);
+    if (pattern.test(target)) extras.push(...equivalents);
+  }
+
+  return extras.length ? `${query} ${extras.join(' ')}` : query;
 }
 
 /** Índice de busca do acervo. */
@@ -68,6 +101,7 @@ export class SearchEngine {
         'author',
         'collection',
         'topics',
+        'synonyms',
         'fileName',
         'fullText',
       ],
@@ -81,6 +115,7 @@ export class SearchEngine {
         boost: {
           title: 8,
           subject: 5,
+          synonyms: 5,
           topics: 3,
           description: 3,
           author: 2,
@@ -120,12 +155,43 @@ export class SearchEngine {
         author: material.author ?? '',
         collection: material.collection,
         topics: material.topics.join(' '),
+        // Indexa os sinônimos cujos equivalentes aparecem no material, para
+        // que buscar a sigla encontre o PDF mesmo sem ela estar escrita lá.
+        synonyms: this.synonymsFor(material, text),
         fileName: material.fileName,
         fullText: text,
       });
     }
 
     this.index.addAll(docs);
+  }
+
+  /**
+   * Descobre quais siglas do dicionário global se aplicam a este material.
+   *
+   * Um material "ganha" a sigla quando algum dos termos equivalentes aparece
+   * no seu título, disciplina, tópicos ou texto.
+   *
+   * O texto é truncado em 200 mil caracteres: além disso o custo cresce sem
+   * melhorar o resultado, porque as siglas relevantes aparecem no começo.
+   */
+  private synonymsFor(material: Material, text: string): string {
+    const haystack = normalize(
+      [
+        material.title,
+        material.subject ?? '',
+        material.topics.join(' '),
+        text.slice(0, 200_000),
+      ].join(' '),
+    );
+
+    const applicable: string[] = [];
+    for (const [acronym, equivalents] of Object.entries(SYNONYMS)) {
+      if (equivalents.some((term) => haystack.includes(normalize(term)))) {
+        applicable.push(acronym, ...equivalents);
+      }
+    }
+    return applicable.join(' ');
   }
 
   /**
@@ -149,7 +215,7 @@ export class SearchEngine {
 
     const isAcronym = trimmed.length <= ACRONYM_MAX_LENGTH;
 
-    const results = this.index.search(trimmed, {
+    const results = this.index.search(expandWithSynonyms(trimmed), {
       // Sigla curta não usa prefixo nem fuzzy: "PA" casaria com "pagamento",
       // "padrao", "palavra"... e afogaria o resultado certo.
       prefix: !isAcronym,
