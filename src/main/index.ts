@@ -9,6 +9,23 @@ import { SearchEngine } from './search';
 import { runIndexing, registerIpc, type Services } from './ipc';
 
 /**
+ * Impede que uma falha de escrita em stdout/stderr derrube o app.
+ *
+ * Quando o app é lançado de um terminal cuja saída é canalizada (por exemplo
+ * `app.exe | head`), o cano pode fechar antes de o app terminar. A próxima
+ * escrita dispara `EPIPE`, e sem este guarda o Electron mostra a caixa
+ * "A JavaScript error occurred in the main process" e encerra — um erro de
+ * log não deve ter esse poder.
+ */
+function ignoreOutputErrors(): void {
+  for (const stream of [process.stdout, process.stderr]) {
+    stream.on('error', (error: NodeJS.ErrnoException) => {
+      if (error.code !== 'EPIPE') throw error;
+    });
+  }
+}
+
+/**
  * Caminho do arquivo do worker de extração.
  *
  * Em produção o `electron-vite` emite `out/main/scan/extract.worker.js`, ao
@@ -62,6 +79,8 @@ function createWindow(): BrowserWindow {
 
   return window;
 }
+
+ignoreOutputErrors();
 
 void app.whenReady().then(async () => {
   const cache = new Cache(app.getPath('userData'));
