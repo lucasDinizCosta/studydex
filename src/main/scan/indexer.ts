@@ -7,6 +7,8 @@
  */
 import { createHash } from 'node:crypto';
 import { availableParallelism } from 'node:os';
+import { readFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import type { IndexProgress, Material } from '@shared/types';
 import { Cache } from './cache';
@@ -92,6 +94,7 @@ export class Indexer {
     }
 
     onProgress({ phase: 'indexing', done: pending.length, total: pending.length });
+    await this.enrichFromSidecar(materials, root);
     await this.cache.save();
 
     onProgress({ phase: 'done', done: pending.length, total: pending.length });
@@ -227,4 +230,59 @@ export class Indexer {
     });
   }
 
+  /**
+   * Enriquece materiais com descrições de um `_busca/catalogo.json` na pasta.
+   *
+   * Mecanismo de *sidecar*: se uma pasta tiver esse arquivo, as descrições
+   * escritas à mão são aproveitadas. Dá um jeito de enriquecer qualquer pasta
+   * sem mexer no código.
+   *
+   * Procura em **todas** as pastas ancestrais de cada PDF, até a raiz — não só
+   * na pasta da coleção. O sidecar pode estar em qualquer nível; limitar à
+   * pasta da coleção não achava nenhum.
+   *
+   * Falha silenciosa de propósito: sidecar ausente ou malformado é o caso
+   * normal, não um erro.
+   */
+  private async enrichFromSidecar(materials: Material[], root: string): Promise<void> {
+    const candidateDirs = new Set<string>();
+    const normalizedRoot = root.toLowerCase();
+
+    for (const material of materials) {
+      let dir = dirname(material.path);
+      // Sobe até a raiz configurada, registrando cada nível.
+      while (dir.toLowerCase().startsWith(normalizedRoot) && dir.length >= root.length) {
+        candidateDirs.add(dir);
+        const parent = dirname(dir);
+        if (parent === dir) break; // chegou na raiz do volume
+        dir = parent;
+      }
+    }
+
+    /** caminho absoluto do PDF (minúsculo) → descrição. */
+    const descriptions = new Map<string, string>();
+
+    for (const dir of candidateDirs) {
+      try {
+        const raw = await readFile(join(dir, '_busca', 'catalogo.json'), 'utf8');
+        const data = JSON.parse(raw) as {
+          materiais?: { arquivo?: string; descricao?: string }[];
+        };
+        for (const item of data.materiais ?? []) {
+          if (!item.arquivo || !item.descricao) continue;
+          // O campo `arquivo` do sidecar é relativo à pasta que contém o
+          // `_busca/`, então o caminho absoluto se monta a partir de `dir`.
+          descriptions.set(join(dir, item.arquivo).toLowerCase(), item.descricao);
+        }
+      } catch {
+        // sem sidecar nesta pasta: normal
+      }
+    }
+
+    if (descriptions.size === 0) return;
+    for (const material of materials) {
+      const description = descriptions.get(material.path.toLowerCase());
+      if (description) material.description = description;
+    }
+  }
 }
