@@ -1,0 +1,52 @@
+{
+  "name": "studydex",
+  "version": "1.0.0",
+  "description": "Busca offline em uma biblioteca local de PDFs, pelo conteúdo e não pelo nome do arquivo",
+  "main": "./out/main/index.js",
+  "private": true,
+  "license": "MIT",
+  "author": "Lucas Diniz da Costa <lucasdinizcostaprofessional@gmail.com>",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lucasDinizCosta/studydex.git"
+  },
+  "homepage": "https://github.com/lucasDinizCosta/studydex",
+  "bugs": {
+    "url": "https://github.com/lucasDinizCosta/studydex/issues"
+  },
+  "keywords": [
+    "electron",
+    "typescript",
+    "react",
+    "pdf",
+    "full-text-search",
+    "desktop-app",
+    "offline-first"
+  ],
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json && electron-vite build",
+    "start": "electron-vite preview",
+    "dist": "npm run build && electron-builder --win portable --config.win.signAndEditExecutable=false",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "minisearch": "^7.1.1",
+    "pdfjs-dist": "4.10.38"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.5",
+    "@types/react": "^19.0.7",
+    "@types/react-dom": "^19.0.3",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^45.7.0",
+    "electron-builder": "^25.1.8",
+    "electron-vite": "^2.3.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "typescript": "^5.7.3",
+    "vite": "^5.4.11",
+    "vitest": "^2.1.8"
+  }
+}

@@ -1,0 +1,28 @@
+# dependências
+node_modules/
+
+# saída do electron-vite
+out/
+
+# executáveis empacotados pelo electron-builder
+dist/
+
+# logs e diagnósticos
+*.log
+npm-debug.log*
+
+# arquivos de sistema
+.DS_Store
+Thumbs.db
+
+# configuração local de editor
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
+# variáveis de ambiente locais
+.env
+.env.local
+
+# cache de build incremental do TypeScript
+*.tsbuildinfo
