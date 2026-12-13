@@ -15,9 +15,20 @@
  * ```
  */
 import { extractTopics } from '../tableOfContents';
+import { spacingTolerantRegex } from '../text';
 import type { Adapter, AdapterContext, ExtractedMetadata } from './types';
 
 const PUBLISHER = 'Concurseiro Fora da Caixa';
+
+/**
+ * Assinatura do provedor, tolerante a espaçamento entre letras.
+ *
+ * Necessário porque a marca é desenhada com *letter-spacing* e o texto
+ * extraído sai como `"C o n c u r s e i r o F o r a d a C a i x a"`. Com a
+ * regex literal, nenhum dos arquivos do provedor era reconhecido e todos
+ * caíam no adapter genérico, perdendo a disciplina.
+ */
+const SIGNATURE = spacingTolerantRegex(PUBLISHER);
 
 /** Quantas páginas iniciais olhar em busca da capa. */
 const COVER_PAGES = 6;
@@ -47,7 +58,7 @@ export const foraDaCaixaAdapter: Adapter = {
   name: 'fora-da-caixa',
 
   matches({ text }: AdapterContext): boolean {
-    return /concurseiro\s+fora\s+da\s+caixa/i.test(text);
+    return SIGNATURE.test(text);
   },
 
   extract(context: AdapterContext): ExtractedMetadata {
@@ -65,7 +76,7 @@ export const foraDaCaixaAdapter: Adapter = {
     // justamente a disciplina, então é um fallback aceitável.
     const title =
       lines.find(
-        (line) => line !== line.toUpperCase() && !/fora da caixa/i.test(line) && line.length > 3,
+        (line) => line !== line.toUpperCase() && !SIGNATURE.test(line) && line.length > 3,
       ) ??
       subject ??
       context.fileName.replace(/\.pdf$/i, '');
