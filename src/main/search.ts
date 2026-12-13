@@ -362,6 +362,42 @@ export class SearchEngine {
   }
 
   /**
+   * Escolhe a melhor posição para mostrar o termo no trecho.
+   *
+   * A primeira ocorrência costuma estar no **sumário**, onde a linha é só
+   * título e pontos-guia ("Ciclo de Polícia . . . . . . 32"). Isso dá um
+   * trecho inútil, que não explica nada. Esta função pula ocorrências cercadas
+   * de pontos-guia e devolve a primeira que esteja em texto corrido.
+   *
+   * @param haystack Texto já normalizado.
+   * @param needle Termo já normalizado.
+   * @param wholeWord `true` para siglas.
+   * @returns Posição escolhida, ou -1 se o termo não existe.
+   */
+  private bestOccurrence(haystack: string, needle: string, wholeWord: boolean): number {
+    const pattern = wholeWord
+      ? new RegExp(`\\b${escapeRegex(needle)}\\b`, 'g')
+      : new RegExp(escapeRegex(needle), 'g');
+
+    let first = -1;
+    let match: RegExpExecArray | null;
+    let attempts = 0;
+
+    while ((match = pattern.exec(haystack)) !== null && attempts < 12) {
+      attempts++;
+      if (first < 0) first = match.index;
+
+      const around = haystack.slice(Math.max(0, match.index - 70), match.index + needle.length + 70);
+      // Três ou mais pontos espaçados, ou quatro contíguos: é linha de sumário.
+      const looksLikeToc = /\.(?:[ \t]*\.){2,}|\.{4,}/.test(around);
+      if (!looksLikeToc) return match.index;
+    }
+
+    // Só havia ocorrências no sumário: melhor mostrar isso do que nada.
+    return first;
+  }
+
+  /**
    * Monta um trecho do texto integral ao redor da primeira ocorrência útil.
    *
    * O termo encontrado é cercado pelos marcadores de `highlight()`, nunca por
@@ -380,11 +416,11 @@ export class SearchEngine {
     const needle = normalize(query.trim());
     if (!needle) return undefined;
 
-    // Para sigla, exige palavra inteira — mesma razão da busca.
-    const position =
-      query.trim().length <= ACRONYM_MAX_LENGTH
-        ? haystack.search(new RegExp(`\\b${escapeRegex(needle)}\\b`))
-        : haystack.indexOf(needle);
+    const position = this.bestOccurrence(
+      haystack,
+      needle,
+      query.trim().length <= ACRONYM_MAX_LENGTH,
+    );
     if (position < 0) return undefined;
 
     const start = Math.max(0, position - SNIPPET_CONTEXT / 2);
