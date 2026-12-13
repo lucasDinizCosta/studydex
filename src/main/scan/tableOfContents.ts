@@ -86,8 +86,10 @@ export function extractTopics(text: string, options: ExtractTopicsOptions = {}):
 
     // (1) remove numeração — o `+` externo trata o número de página colado
     entry = entry.replace(/^(?:\d+(?:\.\d+)*\.?\s*)+/, '');
-    // remove o número de página no fim da entrada
-    entry = entry.replace(/\s*\d+\s*$/, '').trim();
+    // Remove o número de página no fim da entrada. O `\s+` inicial é
+    // obrigatório: exige que o número seja um token separado. Com `\s*`, um
+    // tópico legítimo terminado em número — "Lei 8.112" — virava "Lei 8.".
+    entry = entry.replace(/\s+\d+\s*$/, '').trim();
 
     if (!entry || entry.length < 4 || entry.length > 90) continue;
     if (/^[\d\W]+$/.test(entry)) continue;
