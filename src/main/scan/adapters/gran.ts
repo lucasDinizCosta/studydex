@@ -133,10 +133,14 @@ function findAuthor(lines: string[]): string | undefined {
  * Conta números *distintos*, porque cada questão aparece duas vezes — no corpo
  * e no gabarito comentado. Como a numeração é sequencial de 001 a N, a
  * contagem de distintos dá exatamente N.
+ *
+ * O grupo opcional `(?:\s*\d{3}\s*\.)?` trata um detalhe da extração: PDFs que
+ * desenham o número em duas camadas sobrepostas rendiam `"001.001. ("`. O
+ * extrator já descarta sobreposições, mas a tolerância fica como defesa.
  */
 function countQuestions(text: string): number {
   const numbers = new Set<string>();
-  const pattern = /^\s*(\d{3})\s*\.\s*\(/gm;
+  const pattern = /(\d{3})\s*\.(?:\s*\d{3}\s*\.)?\s*\(/g;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(text)) !== null) {
     if (match[1]) numbers.add(match[1]);
