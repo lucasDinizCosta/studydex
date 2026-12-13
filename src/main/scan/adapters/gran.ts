@@ -1,0 +1,191 @@
+/**
+ * Adapter do Gran Cursos Online.
+ *
+ * O Gran publica dois produtos com layouts distintos, e este adapter trata os
+ * dois porque a assinatura de provedor é a mesma (rodapé `gran.com.br`):
+ *
+ * - **Apostila** ("Livro Eletrônico"): capa com disciplina, título e, após o
+ *   marcador `CÓDIGO:`, o nome do professor em caixa alta.
+ * - **Caderno de questões**: sem capa estruturada, às vezes com a página 1 em
+ *   branco; o título aparece no cabeçalho corrido.
+ */
+import { extractTopics } from '../tableOfContents';
+import type { Adapter, AdapterContext, ExtractedMetadata } from './types';
+
+/**
+ * Textos de capa que parecem nome de professor mas não são.
+ *
+ * Na capa, o título é seguido de "Livro Eletrônico", e um fallback ingênuo
+ * capturaria isso como se fosse o nome.
+ */
+const NOT_AN_AUTHOR = /^(?:livro\s+eletr[ôo]nico|livro\s+digital)$/i;
+
+/**
+ * Quantas páginas olhar procurando a capa.
+ *
+ * Não pode ser 1: em parte dos PDFs a página 1 é imagem e não rende texto.
+ */
+const COVER_PAGES = 8;
+
+/** Linhas de rodapé e paginação que não interessam ao parser de capa. */
+const FOOTER_NOISE = /^(gran\.com\.br|www\.grancursosonline\.com\.br|\d+\s+de\s+\d+)$/i;
+
+/**
+ * Devolve as linhas não vazias das primeiras páginas, já sem rodapé.
+ *
+ * @param pages Texto por página.
+ * @returns Linhas limpas, na ordem de leitura.
+ */
+function coverLines(pages: string[]): string[] {
+  return pages
+    .slice(0, COVER_PAGES)
+    .join('\n')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !FOOTER_NOISE.test(line));
+}
+
+/**
+ * Lê a disciplina: a primeira linha da capa, que vem em caixa alta.
+ *
+ * @param lines Linhas da capa, já limpas.
+ * @returns A disciplina, ou `undefined` se a capa não começa em caixa alta.
+ */
+function rebuildSubject(lines: string[]): string | undefined {
+  const first = lines[0];
+  if (!first) return undefined;
+  const isUpperCase =
+    first === first.toUpperCase() &&
+    /\p{Lu}/u.test(first) &&
+    !/\d/.test(first) &&
+    first.length <= 45;
+  return isUpperCase ? first.replace(/\s+/g, ' ').trim() : undefined;
+}
+
+/**
+ * Converte NOME EM CAIXA ALTA para Nome em Caixa de Título.
+ *
+ * Mantém partículas (`de`, `da`, `dos`, `e`) minúsculas, como se escreve em
+ * português: `MARIA DA SILVA` → `Maria da Silva`.
+ */
+function toProperName(raw: string): string {
+  return raw
+    .toLowerCase()
+    .split(/\s+/)
+    .map((word, index) =>
+      index > 0 && /^(?:de|da|do|das|dos|e)$/.test(word)
+        ? word
+        : word.charAt(0).toUpperCase() + word.slice(1),
+    )
+    .join(' ');
+}
+
+/**
+ * Acha o professor na capa: a primeira linha em caixa alta depois do marcador
+ * `CÓDIGO:`.
+ *
+ * @param lines Linhas da capa.
+ * @returns Nome em Caixa de Título, ou `undefined`.
+ */
+function findAuthor(lines: string[]): string | undefined {
+  const codeIndex = lines.findIndex((line) => /^C[ÓO]DIGO/i.test(line));
+  if (codeIndex < 0) return undefined;
+
+  for (const line of lines.slice(codeIndex + 1, codeIndex + 13)) {
+    if (NOT_AN_AUTHOR.test(line)) continue;
+    const looksLikeName =
+      line === line.toUpperCase() &&
+      /\p{Lu}/u.test(line) &&
+      line.length > 3 &&
+      line.length < 46 &&
+      !/\d/.test(line);
+    if (looksLikeName) return toProperName(line);
+  }
+  return undefined;
+}
+
+/**
+ * Conta as questões no padrão `NNN. (BANCA/ÓRGÃO/ANO)`.
+ *
+ * Conta números *distintos*, porque cada questão aparece duas vezes — no corpo
+ * e no gabarito comentado. Como a numeração é sequencial de 001 a N, a
+ * contagem de distintos dá exatamente N.
+ */
+function countQuestions(text: string): number {
+  const numbers = new Set<string>();
+  const pattern = /^\s*(\d{3})\s*\.\s*\(/gm;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) {
+    if (match[1]) numbers.add(match[1]);
+  }
+  return numbers.size;
+}
+
+/**
+ * Identifica o título de um caderno de questões.
+ *
+ * Esses PDFs não têm capa estruturada; o título aparece no cabeçalho corrido,
+ * normalmente a primeira linha longa que não é "SUMÁRIO" nem rodapé.
+ */
+function questionBookTitle(lines: string[]): string | undefined {
+  for (const line of lines) {
+    if (/^sum[áa]rio$/i.test(line)) continue;
+    if (line.length < 15 || line.length > 140) continue;
+    if (/[.·]{4,}/.test(line)) continue;
+    return line.replace(/\s*\.\s*$/, '').trim();
+  }
+  return undefined;
+}
+
+/** Adapter do Gran Cursos (apostilas e cadernos de questões). */
+export const granAdapter: Adapter = {
+  name: 'gran',
+
+  /**
+   * Assinatura do provedor: o rodapé do Gran em qualquer página. Presente nos
+   * dois produtos e em ambos os layouts.
+   */
+  matches({ text }: AdapterContext): boolean {
+    return /gran\.com\.br|grancursosonline\.com\.br/i.test(text);
+  },
+
+  extract(context: AdapterContext): ExtractedMetadata {
+    const lines = coverLines(context.pages);
+    const questionCount = countQuestions(context.text);
+    const subject = rebuildSubject(lines);
+
+    // A capa de apostila é identificada pelo marcador "Livro Eletrônico".
+    // Num caderno de questões ele não existe.
+    const electronicBookIndex = lines.findIndex((line) => /livro eletr[ôo]nico/i.test(line));
+    const hasCoursebookCover = !!subject && electronicBookIndex > 0;
+
+    if (subject && hasCoursebookCover) {
+      const title = lines[1] ?? context.fileName.replace(/\.pdf$/i, '');
+      const author = findAuthor(lines);
+
+      return {
+        kind: 'coursebook',
+        publisher: 'Gran Cursos',
+        title,
+        subject,
+        author,
+        questionCount,
+        topics: extractTopics(context.text, { exclude: [subject, title, author] }),
+      };
+    }
+
+    // Caderno de questões
+    const title = questionBookTitle(lines) ?? context.fileName.replace(/\.pdf$/i, '');
+    const author = findAuthor(lines);
+
+    return {
+      kind: questionCount > 20 ? 'questions' : 'coursebook',
+      publisher: 'Gran Cursos',
+      title,
+      subject,
+      author,
+      questionCount,
+      topics: extractTopics(context.text, { exclude: [subject, title, author] }),
+    };
+  },
+};
