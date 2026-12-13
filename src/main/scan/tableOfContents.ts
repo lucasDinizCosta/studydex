@@ -82,8 +82,8 @@ export function extractTopics(text: string, options: ExtractTopicsOptions = {}):
   for (const rawEntry of splitEntries(block)) {
     let entry = rawEntry.trim();
 
-    // remove a numeração da entrada
-    entry = entry.replace(/^\d+(?:\.\d+)*\.?\s*/, '');
+    // (1) remove numeração — o `+` externo trata o número de página colado
+    entry = entry.replace(/^(?:\d+(?:\.\d+)*\.?\s*)+/, '');
     // remove o número de página no fim da entrada
     entry = entry.replace(/\s*\d+\s*$/, '').trim();
 
