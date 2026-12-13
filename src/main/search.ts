@@ -46,6 +46,12 @@ const MAX_RESULTS = 200;
  */
 const SYNONYM_WEIGHT = 0.25;
 
+/** Multiplicador quando a frase exata aparece no título ou num tópico. */
+const PHRASE_BONUS_PROMINENT = 12;
+
+/** Multiplicador quando a frase exata aparece apenas no corpo do texto. */
+const PHRASE_BONUS_BODY = 4;
+
 /** Dicionário de sinônimos, já sem a chave de documentação. */
 const SYNONYMS: Record<string, string[]> = Object.fromEntries(
   Object.entries(rawSynonyms as Record<string, unknown>).filter(
@@ -286,6 +292,14 @@ export class SearchEngine {
       }
     }
 
+    // Passo 3: valoriza a correspondência de FRASE EXATA.
+    //
+    // O AND exige todos os termos, mas não que estejam juntos. Buscando
+    // "ciclo de polícia", um vade-mécum de centenas de páginas contém os três
+    // termos espalhados e vencia por frequência, enquanto quem traz a
+    // expressão literal ficava para trás.
+    this.applyPhraseBonus(scores, trimmed);
+
     return [...scores.entries()]
       .sort((a, b) => b[1] - a[1])
       .reduce<SearchHit[]>((hits, [id, score]) => {
@@ -300,6 +314,42 @@ export class SearchEngine {
         });
         return hits;
       }, []);
+  }
+
+  /**
+   * Multiplica a pontuação dos materiais que contêm a frase exata.
+   *
+   * Só age em consultas de duas palavras ou mais: numa única palavra, "frase
+   * exata" é o mesmo que o acerto normal e o bônus não discriminaria nada.
+   *
+   * Aparecer no título ou num tópico do sumário vale mais do que aparecer no
+   * corpo: indica que a frase é o assunto do material, não uma menção de
+   * passagem.
+   *
+   * @param scores Mapa id → pontuação, alterado no lugar.
+   * @param query Consulta como digitada.
+   */
+  private applyPhraseBonus(scores: Map<string, number>, query: string): void {
+    const phrase = normalize(query.trim());
+    if (!phrase.includes(' ')) return;
+
+    for (const [id, score] of scores) {
+      const material = this.byId.get(id);
+      if (!material) continue;
+
+      const prominent = normalize(`${material.title} ${material.topics.join(' ')}`).includes(
+        phrase,
+      );
+      if (prominent) {
+        scores.set(id, score * PHRASE_BONUS_PROMINENT);
+        continue;
+      }
+
+      const text = this.texts.get(id);
+      if (text && normalize(text).includes(phrase)) {
+        scores.set(id, score * PHRASE_BONUS_BODY);
+      }
+    }
   }
 
   /** Verifica se um material satisfaz os filtros ativos. */
