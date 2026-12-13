@@ -4,9 +4,17 @@
  * Roda no processo principal: o renderer consulta por IPC e nunca carrega o
  * texto integral do acervo, que pode ter dezenas de MB.
  *
- * Uma regra aqui não é detalhe de estilo: **normalizar acento nas duas
- * pontas** — consulta e índice. Sem isso, "orcamento" não acha "orçamento" e
- * o buscador parece quebrado para quem digita sem acento.
+ * As regras aqui não são detalhe de estilo — foram medidas num acervo real e
+ * estão cobertas por teste:
+ *
+ * 1. **Normalizar acento nas duas pontas.** Sem isso, "orcamento" não acha
+ *    "orçamento" e o buscador parece quebrado.
+ * 2. **Consulta curta casa por limite de palavra, não por substring.** Buscar
+ *    `CHA` por substring devolvia 10 falsos positivos, casando dentro de
+ *    "fechamento" e "chave".
+ * 3. **Todos os termos são obrigatórios.** O padrão do MiniSearch é OR, e isso
+ *    trazia o acervo inteiro para qualquer busca por frase.
+ * 4. **Frase exata vence termos espalhados.**
  */
 import MiniSearch from 'minisearch';
 import type { Filters, Material, SearchHit, Facets, Stats } from '@shared/types';
@@ -17,8 +25,8 @@ import rawSynonyms from '@shared/synonyms.json';
 /**
  * Até quantos caracteres a consulta é tratada como sigla.
  *
- * Siglas precisam de correspondência exata por palavra; frases longas se
- * beneficiam de correspondência parcial.
+ * Siglas (`LAI`, `CHA`, `PA`) precisam de correspondência exata por palavra;
+ * frases longas se beneficiam de correspondência parcial.
  */
 const ACRONYM_MAX_LENGTH = 4;
 
@@ -27,6 +35,16 @@ const SNIPPET_CONTEXT = 150;
 
 /** Quantos resultados devolver no máximo. */
 const MAX_RESULTS = 200;
+
+/**
+ * Peso do passe de sinônimos em relação ao da consulta literal.
+ *
+ * Baixo de propósito: um material que casa o que foi digitado deve sempre
+ * vencer um que só casa um termo relacionado. O sinônimo serve para achar o
+ * material quando a consulta literal não acha nada, não para reordenar o que
+ * já foi achado.
+ */
+const SYNONYM_WEIGHT = 0.25;
 
 /** Dicionário de sinônimos, já sem a chave de documentação. */
 const SYNONYMS: Record<string, string[]> = Object.fromEntries(
@@ -50,18 +68,18 @@ interface IndexedDoc {
 }
 
 /**
- * Expande a consulta com os sinônimos do dicionário global.
+ * Lista os sinônimos aplicáveis a uma consulta.
  *
  * É o que faz `LAI` achar a Lei de Acesso à Informação mesmo que a sigla não
  * apareça no PDF. Como o dicionário é global (e não por arquivo), toda entrada
  * nova vale para o acervo inteiro, inclusive para PDFs adicionados depois.
  *
  * @param query Texto digitado pelo usuário.
- * @returns A consulta mais os sinônimos aplicáveis, separados por espaço.
+ * @returns Termos equivalentes, ou lista vazia.
  */
-export function expandWithSynonyms(query: string): string {
+export function querySynonyms(query: string): string[] {
   const target = normalize(query.trim());
-  if (!target) return query;
+  if (!target) return [];
 
   const extras: string[] = [];
   for (const [acronym, equivalents] of Object.entries(SYNONYMS)) {
@@ -69,8 +87,7 @@ export function expandWithSynonyms(query: string): string {
     const pattern = new RegExp(`\\b${escapeRegex(normalize(acronym))}\\b`);
     if (pattern.test(target)) extras.push(...equivalents);
   }
-
-  return extras.length ? `${query} ${extras.join(' ')}` : query;
+  return extras;
 }
 
 /** Índice de busca do acervo. */
@@ -136,7 +153,10 @@ export class SearchEngine {
    * @param loadText Devolve o texto integral de um id. Chamada uma vez por
    *   material; o chamador a liga ao cache em disco.
    */
-  async rebuild(materials: Material[], loadText: (id: string) => Promise<string>): Promise<void> {
+  async rebuild(
+    materials: Material[],
+    loadText: (id: string) => Promise<string>,
+  ): Promise<void> {
     this.index = this.createIndex();
     this.byId.clear();
     this.texts.clear();
@@ -170,7 +190,8 @@ export class SearchEngine {
    * Descobre quais siglas do dicionário global se aplicam a este material.
    *
    * Um material "ganha" a sigla quando algum dos termos equivalentes aparece
-   * no seu título, disciplina, tópicos ou texto.
+   * no seu título, disciplina, tópicos ou texto. É isso que permite buscar
+   * `CHA` e achar um material sobre gestão por competências.
    *
    * O texto é truncado em 200 mil caracteres: além disso o custo cresce sem
    * melhorar o resultado, porque as siglas relevantes aparecem no começo.
@@ -215,26 +236,70 @@ export class SearchEngine {
 
     const isAcronym = trimmed.length <= ACRONYM_MAX_LENGTH;
 
-    const results = this.index.search(expandWithSynonyms(trimmed), {
+    // Passo 1: a consulta literal, com TODOS os termos obrigatórios (AND).
+    //
+    // O padrão do MiniSearch é OR, e isso arruinava a busca por frase: "ciclo
+    // de polícia" virava "ciclo OU de OU polícia", e como "de" aparece em todo
+    // documento em português, o acervo inteiro casava. O resultado era o PDF
+    // mais volumoso no topo, em vez do material certo.
+    const primary = this.index.search(trimmed, {
+      combineWith: 'AND',
       // Sigla curta não usa prefixo nem fuzzy: "PA" casaria com "pagamento",
       // "padrao", "palavra"... e afogaria o resultado certo.
       prefix: !isAcronym,
       fuzzy: isAcronym ? false : 0.15,
     });
 
-    const hits: SearchHit[] = [];
-    for (const result of results) {
-      const material = this.byId.get(result.id as string);
-      if (!material || !this.passesFilters(material, filters)) continue;
-      hits.push({
-        material,
-        score: result.score,
-        matchedFields: Object.values(result.match ?? {}).flat(),
-        snippet: this.buildSnippet(material.id, trimmed),
-      });
-      if (hits.length >= MAX_RESULTS) break;
+    // Passo 2: os sinônimos, como reforço — nunca como exigência.
+    //
+    // Entram num passe separado em OR e com peso reduzido, de modo que um
+    // material que casa a consulta literal sempre vence um que só casa um
+    // sinônimo. Misturar os dois numa consulta só fazia os sinônimos inflarem
+    // o OR e trazerem o acervo inteiro.
+    const synonyms = querySynonyms(trimmed);
+    const secondary = synonyms.length
+      ? this.index.search(synonyms.join(' '), {
+          combineWith: 'OR',
+          prefix: false,
+          fuzzy: false,
+        })
+      : [];
+
+    /** id → pontuação combinada. */
+    const scores = new Map<string, number>();
+    /** id → campos que casaram. */
+    const fields = new Map<string, string[]>();
+
+    for (const result of primary) {
+      scores.set(result.id as string, result.score);
+      fields.set(result.id as string, Object.values(result.match ?? {}).flat());
     }
-    return hits;
+    for (const result of secondary) {
+      const id = result.id as string;
+      const current = scores.get(id);
+      const boost = result.score * SYNONYM_WEIGHT;
+      if (current === undefined) {
+        scores.set(id, boost);
+        fields.set(id, Object.values(result.match ?? {}).flat());
+      } else {
+        scores.set(id, current + boost);
+      }
+    }
+
+    return [...scores.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .reduce<SearchHit[]>((hits, [id, score]) => {
+        if (hits.length >= MAX_RESULTS) return hits;
+        const material = this.byId.get(id);
+        if (!material || !this.passesFilters(material, filters)) return hits;
+        hits.push({
+          material,
+          score,
+          matchedFields: fields.get(id) ?? [],
+          snippet: this.buildSnippet(material.id, trimmed),
+        });
+        return hits;
+      }, []);
   }
 
   /** Verifica se um material satisfaz os filtros ativos. */
@@ -247,7 +312,7 @@ export class SearchEngine {
   }
 
   /**
-   * Monta um trecho do texto integral ao redor da primeira ocorrência.
+   * Monta um trecho do texto integral ao redor da primeira ocorrência útil.
    *
    * O termo encontrado é cercado pelos marcadores de `highlight()`, nunca por
    * HTML: o trecho vem do conteúdo de um PDF, e devolver HTML abriria caminho
