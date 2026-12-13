@@ -32,6 +32,15 @@ const COVER_PAGES = 8;
 /** Linhas de rodapé e paginação que não interessam ao parser de capa. */
 const FOOTER_NOISE = /^(gran\.com\.br|www\.grancursosonline\.com\.br|\d+\s+de\s+\d+)$/i;
 
+/**
+ * Linhas em caixa alta que são seção estrutural, não disciplina.
+ *
+ * Os cadernos de questões costumam ter a página 1 em branco, então a primeira
+ * linha com texto é "SUMÁRIO" — e a reconstrução de disciplina a capturava
+ * como se fosse o nome da matéria.
+ */
+const NOT_A_SUBJECT = /^(s\s*um[ÁA]RIO|SUM[ÁA]RIO|APRESENTA[ÇC][ÃA]O|RESUMO|GABARITO)/i;
+
 /** Disciplina reconstruída e quantas linhas da capa ela consumiu. */
 interface RebuiltSubject {
   subject: string;
@@ -70,13 +79,17 @@ function rebuildSubject(lines: string[]): RebuiltSubject | undefined {
 
   for (const line of lines) {
     if (/livro eletr[ôo]nico/i.test(line)) break;
+    // "SUMÁRIO" e afins são seção, não disciplina. Sem este filtro, um caderno
+    // de questões com a página 1 em branco ganhava disciplina "SUMÁRIO".
+    if (NOT_A_SUBJECT.test(line)) break;
     // Só letras, espaços e pontuação leve, em caixa alta, sem dígitos.
     const isUpperCase =
       line === line.toUpperCase() && /\p{Lu}/u.test(line) && !/\d/.test(line) && line.length <= 45;
     if (!isUpperCase) break;
     parts.push(line);
     // Até 3 linhas: nomes longos como "ADMINISTRAÇÃO FINANCEIRA E
-    // ORÇAMENTÁRIA" são quebrados em três pelo extrator.
+    // ORÇAMENTÁRIA" são quebrados em três pelo extrator. Com o limite em 2, a
+    // disciplina saía truncada e o resto vazava no título.
     if (parts.length === 3) break;
   }
 
