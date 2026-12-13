@@ -1,0 +1,36 @@
+appId: io.github.lucasdinizcosta.studydex
+productName: Studydex
+copyright: Lucas Diniz da Costa
+
+directories:
+  output: dist
+  buildResources: build
+
+# Só o que o app precisa em produção. O `out/` é o que o electron-vite compila;
+# o `node_modules` entra porque as dependências de runtime ficam externas ao
+# bundle (ver electron.vite.config.ts) — em especial o pdfjs-dist, que carrega
+# as fontes padrão de arquivos em disco.
+files:
+  - out/**/*
+  - package.json
+  - '!**/*.map'
+  - '!**/*.ts'
+
+win:
+  # `portable` gera um .exe único que roda sem instalar nada. Pode ser copiado
+  # para um pendrive ou para outra máquina.
+  target:
+    - target: portable
+      arch:
+        - x64
+  artifactName: Studydex.exe
+
+portable:
+  # Sem a tela de "extraindo..." a cada execução.
+  splashImage: null
+
+# Compressão máxima: o Electron já pesa ~100 MB e o arquivo é copiado à mão.
+compression: maximum
+
+# Sem publicação automática.
+publish: null
